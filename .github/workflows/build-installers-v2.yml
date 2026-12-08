@@ -194,10 +194,12 @@ jobs:
           $missing = @(Get-MissingImports $probe)
           if ($missing.Count -gt 0) { throw "Brak bibliotek w paczce: $($missing -join ', ')" }
           Write-Host 'Importy Inwentaryzacja.exe i qsqlmysql.dll: komplet'
-          $noZlib = Join-Path $env:RUNNER_TEMP 'sonda-bez-z'
-          Copy-Item $probe $noZlib -Recurse
-          Remove-Item (Join-Path $noZlib 'z.dll')
-          if (@(Get-MissingImports $noZlib).Count -eq 0) { throw 'Kontrola importów ślepa: brak z.dll niewykryty' }
+          # Kontrola negatywna na bibliotece, którą program zawsze importuje z paczki. Do 1.7.2 była nią
+          # z.dll; od zlib 1.4 w vcpkg (12.2026) z.dll w paczce nie ma, a kontrola importów przechodzi.
+          $noImport = Join-Path $env:RUNNER_TEMP 'sonda-bez-qt6core'
+          Copy-Item $probe $noImport -Recurse
+          Remove-Item (Join-Path $noImport 'Qt6Core.dll')
+          if (@(Get-MissingImports $noImport).Count -eq 0) { throw 'Kontrola importów ślepa: brak Qt6Core.dll niewykryty' }
           function Invoke-Sonda([string]$dir, [string]$name) {
             $out = Join-Path $env:RUNNER_TEMP "$name.txt"
             $proc = Start-Process (Join-Path $dir 'InwentaryzacjaTests.exe') -ArgumentList 'sqlDriver_mysqlPluginLoads', '-o', "$out,txt" -WorkingDirectory $dir -Wait -PassThru -NoNewWindow
