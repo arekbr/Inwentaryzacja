@@ -7,17 +7,31 @@
 # skopiować do $QT_PATH/plugins/sqldrivers — wtedy package-macos.sh
 # i macdeployqt podchwyci go automatycznie.
 #
+# OpenSSL i MariaDB Connector/C (libmariadb) budujemy ze źródeł pod
+# MACOSX_DEPLOYMENT_TARGET. Butelki brew z runnera macos-15 mają minos 15.0
+# (1.7.2 nie startowała na macOS 14), a od grudnia 2026 Homebrew nie ma już
+# butelek dla macOS Intel.
+#
 # Wymagania:
 #   - Qt zainstalowane (qmake w PATH)
 #   - Python z aqtinstall (aqt)
-#   - brew (zainstaluje mariadb)
-#   - ninja + cmake (standardowo na runnerach macOS GitHub Actions)
+#   - MACOSX_DEPLOYMENT_TARGET (ustawia workflow)
+#   - curl, perl, ninja + cmake (standardowo na runnerach macOS GitHub Actions)
 set -euo pipefail
 
 QT_VERSION="${QT_VERSION:-6.8.2}"
 QT_PATH="$(qmake -query QT_INSTALL_PREFIX)"
 SRC_OUT="${SRC_OUT:-$RUNNER_TEMP/QtSrc}"
 BUILD_DIR="${BUILD_DIR:-$RUNNER_TEMP/build_qmysql}"
+DEPLOY_TARGET="${MACOSX_DEPLOYMENT_TARGET:?Ustaw MACOSX_DEPLOYMENT_TARGET (workflow)}"
+DEPS_PREFIX="${DEPS_PREFIX:-$RUNNER_TEMP/macos-deps}"
+DEPS_SRC="${DEPS_SRC:-$RUNNER_TEMP/macos-deps-src}"
+JOBS="$(sysctl -n hw.logicalcpu 2>/dev/null || echo 4)"
+
+OPENSSL_VERSION="3.5.10"
+OPENSSL_SHA256="809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
+MARIADB_CC_VERSION="3.4.11"
+MARIADB_CC_SHA256="521c0712e9291fa96558df9e2ff431376a3a79329f13751896b694cae12765b4"
 
 HOST_ARCH="$(uname -m)"
 case "$HOST_ARCH" in
@@ -28,50 +42,81 @@ esac
 echo "▶ Qt install prefix: $QT_PATH"
 echo "▶ Qt version: $QT_VERSION"
 echo "▶ Target arch: $TARGET_ARCH"
+echo "▶ Minimalny macOS: $DEPLOY_TARGET"
 
-# 1. Install MariaDB (headers + libmariadb.dylib)
-if ! brew list mariadb >/dev/null 2>&1; then
-    echo "▶ Instaluję mariadb via brew…"
-    brew install mariadb
-else
-    echo "✓ mariadb już zainstalowane"
-fi
+# 1. OpenSSL i libmariadb ze źródeł o przypiętej sumie SHA-256
+fetch_verified() {
+    local url="$1" file="$2" sha="$3"
+    curl -fsSL --retry 3 -o "$file" "$url"
+    echo "$sha  $file" | shasum -a 256 -c -
+}
 
-BREW_PREFIX="$(brew --prefix)"
+rm -rf "$DEPS_PREFIX" "$DEPS_SRC"
+mkdir -p "$DEPS_PREFIX" "$DEPS_SRC"
 
-MARIADB_LIB=""
-for candidate in \
-    "$BREW_PREFIX/opt/mariadb/lib/mariadb" \
-    "$BREW_PREFIX/opt/mariadb/lib" \
-    "$BREW_PREFIX/lib/mariadb" \
-    "$BREW_PREFIX/lib"; do
-    if [[ -f "$candidate/libmariadb.dylib" ]]; then
-        MARIADB_LIB="$candidate"
-        break
-    fi
-done
-if [[ -z "$MARIADB_LIB" ]]; then
-    echo "❌ Nie znaleziono libmariadb.dylib w żadnej z:"
-    echo "   $BREW_PREFIX/{opt/mariadb/,}lib{/mariadb,}/libmariadb.dylib"
-    find "$BREW_PREFIX" -name "libmariadb.dylib" -type f 2>/dev/null | head -5
+fetch_verified "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz" \
+    "$DEPS_SRC/openssl.tar.gz" "$OPENSSL_SHA256"
+mkdir -p "$DEPS_SRC/openssl"
+tar -xzf "$DEPS_SRC/openssl.tar.gz" -C "$DEPS_SRC/openssl" --strip-components=1
+case "$TARGET_ARCH" in
+    x86_64) OPENSSL_TARGET="darwin64-x86_64-cc" ;;
+    arm64)  OPENSSL_TARGET="darwin64-arm64-cc" ;;
+esac
+echo "▶ OpenSSL $OPENSSL_VERSION ($OPENSSL_TARGET)…"
+(
+    cd "$DEPS_SRC/openssl"
+    ./Configure "$OPENSSL_TARGET" shared no-tests no-docs \
+        --prefix="$DEPS_PREFIX" --openssldir="$DEPS_PREFIX/ssl" --libdir=lib \
+        "-mmacosx-version-min=$DEPLOY_TARGET"
+    make -j "$JOBS" build_sw >/dev/null
+    make install_sw >/dev/null
+)
+
+fetch_verified "https://archive.mariadb.org/connector-c-$MARIADB_CC_VERSION/mariadb-connector-c-$MARIADB_CC_VERSION-src.tar.gz" \
+    "$DEPS_SRC/mariadb-cc.tar.gz" "$MARIADB_CC_SHA256"
+mkdir -p "$DEPS_SRC/mariadb-cc"
+tar -xzf "$DEPS_SRC/mariadb-cc.tar.gz" -C "$DEPS_SRC/mariadb-cc" --strip-components=1
+echo "▶ MariaDB Connector/C $MARIADB_CC_VERSION…"
+# Nazwa instalacyjna = pełna ścieżka (jak w brew), żeby macdeployqt znalazł i przepiął bibliotekę.
+# OpenSSL wskazany wprost — brew na runnerze ma własny openssl@3.
+cmake -S "$DEPS_SRC/mariadb-cc" -B "$DEPS_SRC/mariadb-cc-build" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_OSX_ARCHITECTURES="$TARGET_ARCH" \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOY_TARGET" \
+    -DCMAKE_INSTALL_PREFIX="$DEPS_PREFIX" \
+    -DCMAKE_INSTALL_NAME_DIR="$DEPS_PREFIX/lib/mariadb" \
+    -DWITH_SSL=OPENSSL \
+    -DOPENSSL_ROOT_DIR="$DEPS_PREFIX" \
+    -DOPENSSL_INCLUDE_DIR="$DEPS_PREFIX/include" \
+    -DOPENSSL_SSL_LIBRARY="$DEPS_PREFIX/lib/libssl.dylib" \
+    -DOPENSSL_CRYPTO_LIBRARY="$DEPS_PREFIX/lib/libcrypto.dylib" \
+    -DWITH_UNIT_TESTS=OFF \
+    -DWITH_CURL=OFF >/dev/null
+cmake --build "$DEPS_SRC/mariadb-cc-build" -j "$JOBS" >/dev/null
+cmake --install "$DEPS_SRC/mariadb-cc-build" >/dev/null
+
+MARIADB_LIB="$DEPS_PREFIX/lib/mariadb"
+MARIADB_INCLUDE="$DEPS_PREFIX/include/mariadb"
+if [[ ! -f "$MARIADB_LIB/libmariadb.dylib" || ! -f "$MARIADB_INCLUDE/mysql.h" ]]; then
+    echo "❌ Brak libmariadb.dylib albo mysql.h w $DEPS_PREFIX"
+    find "$DEPS_PREFIX" -name 'libmariadb*' -o -name 'mysql.h' | head -10
     exit 1
 fi
 
-MARIADB_INCLUDE=""
-for candidate in \
-    "$BREW_PREFIX/opt/mariadb/include/mariadb" \
-    "$BREW_PREFIX/opt/mariadb/include/mysql" \
-    "$BREW_PREFIX/include/mariadb" \
-    "$BREW_PREFIX/include/mysql"; do
-    if [[ -f "$candidate/mysql.h" ]]; then
-        MARIADB_INCLUDE="$candidate"
-        break
+# Biblioteki mają wskazywać wyłącznie siebie nawzajem i system — nie brew z runnera.
+for lib in "$MARIADB_LIB/libmariadb.dylib" "$DEPS_PREFIX/lib/libssl.dylib" "$DEPS_PREFIX/lib/libcrypto.dylib"; do
+    echo "▶ $(otool -D "$lib" | tail -n1)"
+    otool -L "$lib" | tail -n +2
+    FOREIGN="$(otool -L "$lib" | tail -n +2 | awk '{print $1}' \
+        | grep -vE "^($DEPS_PREFIX/|/usr/lib/|/System/)" || true)"
+    if [[ -n "$FOREIGN" ]]; then
+        echo "❌ ${lib##*/} wskazuje biblioteki spoza $DEPS_PREFIX i systemu:"
+        echo "$FOREIGN"
+        exit 1
     fi
 done
-if [[ -z "$MARIADB_INCLUDE" ]]; then
-    echo "❌ Nie znaleziono nagłówka mysql.h w żadnej z:"
-    echo "   $BREW_PREFIX/{opt/mariadb/,}include/{mariadb,mysql}/mysql.h"
-    find "$BREW_PREFIX" -name "mysql.h" -type f 2>/dev/null | head -5
+if ! grep -qF "$DEPS_PREFIX/lib/libssl" <<< "$(otool -L "$MARIADB_LIB/libmariadb.dylib")"; then
+    echo "❌ libmariadb nie jest połączona z OpenSSL z $DEPS_PREFIX"
     exit 1
 fi
 
@@ -130,6 +175,7 @@ export CMAKE_OSX_ARCHITECTURES="$TARGET_ARCH"
 cmake -G Ninja . \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_OSX_ARCHITECTURES="$TARGET_ARCH" \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOY_TARGET" \
     -DCMAKE_HOST_SYSTEM_PROCESSOR="$TARGET_ARCH" \
     -DCMAKE_SYSTEM_PROCESSOR="$TARGET_ARCH" \
     -DMySQL_INCLUDE_DIRS="$MARIADB_INCLUDE" \

@@ -87,6 +87,45 @@ if [[ "$MARIADB_DEP" != "@executable_path/../Frameworks/"* \
     exit 1
 fi
 
+# >>> bramka-minos
+# Każdy plik Mach-O w paczce ma się załadować na najstarszym wspieranym macOS (MACOSX_DEPLOYMENT_TARGET
+# z workflow). W 1.7.2 pięć plików miało minos 15.0 i aplikacja nie startowała na macOS 14.
+DEPLOY_TARGET="${MACOSX_DEPLOYMENT_TARGET:?Ustaw MACOSX_DEPLOYMENT_TARGET (workflow)}"
+version_gt() {
+    awk -v a="$1" -v b="$2" 'BEGIN { n = split(a, x, "."); m = split(b, y, ".");
+        for (i = 1; i <= (n > m ? n : m); i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 }
+        exit 1 }'
+}
+MACHO_COUNT=0
+MINOS_PROBLEMS=()
+while IFS= read -r -d '' file; do
+    grep -q 'Mach-O' <<< "$(file -b "$file")" || continue
+    MACHO_COUNT=$((MACHO_COUNT + 1))
+    versions="$(otool -arch all -l "$file" | awk '
+        /LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" { print $2; b = 0 }
+        /LC_VERSION_MIN_MACOSX/ { m = 1 } m && $1 == "version" { print $2; m = 0 }')"
+    if [[ -z "$versions" ]]; then
+        MINOS_PROBLEMS+=("brak minos: ${file#"$APP_BUNDLE"/}")
+        continue
+    fi
+    for v in $versions; do
+        if version_gt "$v" "$DEPLOY_TARGET"; then
+            MINOS_PROBLEMS+=("minos $v: ${file#"$APP_BUNDLE"/}")
+        fi
+    done
+done < <(find "$APP_BUNDLE" -type f -print0)
+if (( MACHO_COUNT == 0 )); then
+    echo "❌ Bramka minos nie znalazła w paczce żadnego pliku Mach-O."
+    exit 1
+fi
+if (( ${#MINOS_PROBLEMS[@]} > 0 )); then
+    echo "❌ Składniki wymagają nowszego macOS niż $DEPLOY_TARGET:"
+    printf '   %s\n' "${MINOS_PROBLEMS[@]}"
+    exit 1
+fi
+echo "▶ minos: $MACHO_COUNT plików Mach-O, wszystkie ≤ $DEPLOY_TARGET"
+# <<< bramka-minos
+
 # Tożsamość Developer ID z CI (ci/import-macos-codesign.sh). Bez niej podpis ad hoc (budowa lokalna,
 # PR z forka); wydanie (REQUIRE_CODESIGN=1) wymaga tożsamości.
 SIGN_IDENTITY="${MACOS_CODESIGN_IDENTITY:--}"

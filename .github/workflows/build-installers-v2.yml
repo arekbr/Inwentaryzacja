@@ -230,6 +230,10 @@ jobs:
   macos-intel:
     name: macOS Intel Installer
     runs-on: macos-15-intel
+    # Najstarszy wspierany macOS: CMake, clang i skrypty ci/ biorą go z tej zmiennej, a pakowanie
+    # odrzuca składnik z wyższym minos (ci/package-macos.sh).
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
 
     steps:
       - name: Checkout
@@ -292,6 +296,8 @@ jobs:
   macos-arm:
     name: macOS ARM Installer
     runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
 
     steps:
       - name: Checkout
@@ -320,9 +326,42 @@ jobs:
           cmake -S . -B build-macos-arm -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_PATH"
           cmake --build build-macos-arm -j 4
 
+      # Serwer tej samej linii co produkcja (MariaDB 11.8, konta mysql_native_password): sonda łączy się
+      # przez libmariadb i OpenSSL zbudowane w tym przebiegu. Tylko ARM — Homebrew nie ma już butelek
+      # dla macOS Intel; tam sonda sprawdza samo ładowanie pluginu.
+      - name: Start MariaDB 11.8 test server
+        shell: bash
+        run: |
+          brew install mariadb@11.8
+          MARIADB_BIN="$(brew --prefix mariadb@11.8)/bin"
+          DATA="$RUNNER_TEMP/mariadb-data"
+          SOCK="$RUNNER_TEMP/mariadb.sock"
+          # Hasło losowane w każdym przebiegu (literały w repo zgłaszał GitGuardian), maskowane w logu.
+          PASS="$(openssl rand -hex 16)"
+          echo "::add-mask::$PASS"
+          echo "INW_MYSQL_PASSWORD=$PASS" >> "$GITHUB_ENV"
+          "$MARIADB_BIN/mariadb-install-db" --no-defaults --user="$USER" --basedir="$(brew --prefix mariadb@11.8)" --datadir="$DATA" >/dev/null
+          nohup "$MARIADB_BIN/mariadbd" --no-defaults --datadir="$DATA" --socket="$SOCK" --port=3306 --bind-address=127.0.0.1 \
+            > "$RUNNER_TEMP/mariadbd.log" 2>&1 &
+          for _ in $(seq 60); do nc -z 127.0.0.1 3306 && break; sleep 1; done
+          nc -z 127.0.0.1 3306 || { cat "$RUNNER_TEMP/mariadbd.log"; echo '❌ MariaDB nie słucha na 3306 po 60 s'; exit 1; }
+          "$MARIADB_BIN/mariadb" --no-defaults --socket="$SOCK" --user="$USER" -e "CREATE DATABASE inw_test; CREATE USER 'inw'@'%' IDENTIFIED VIA mysql_native_password USING PASSWORD('$PASS'); GRANT ALL ON inw_test.* TO 'inw'@'%'; SELECT VERSION();"
+
+      # Wynik z linii PASS i z linii połączenia, nie z samego kodu wyjścia. otool pokazuje, że plugin
+      # bierze libmariadb z katalogu zależności, a nie z brew (serwer testowy przyniósł własną).
       - name: Check QMYSQL plugin in Qt install
         shell: bash
-        run: INW_WYMAGAJ_QMYSQL=1 QT_QPA_PLATFORM=offscreen ./build-macos-arm/InwentaryzacjaTests sqlDriver_mysqlPluginLoads
+        env:
+          INW_WYMAGAJ_QMYSQL: '1'
+          INW_MYSQL_HOST: '127.0.0.1'
+          INW_MYSQL_USER: 'inw'
+          INW_MYSQL_DATABASE: 'inw_test'
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          otool -L "$(qmake -query QT_INSTALL_PLUGINS)/sqldrivers/libqsqlmysql.dylib"
+          ./build-macos-arm/InwentaryzacjaTests sqlDriver_mysqlPluginLoads 2>&1 | tee "$RUNNER_TEMP/sonda.txt"
+          grep -q 'PASS   : RepositoryTests::sqlDriver_mysqlPluginLoads()' "$RUNNER_TEMP/sonda.txt"
+          grep -q 'Połączono z serwerem' "$RUNNER_TEMP/sonda.txt"
 
       # Stała tożsamość podpisu (sekrety repo) — wymaganie podpisu oparte na certyfikacie (pytanie Pęku kluczy po aktualizacji zostaje, ci/import-macos-codesign.sh).
       - name: Import code signing identity
