@@ -67,3 +67,10 @@ Pomiar 1.7.2 (opublikowane ZIP-y, `llvm-objdump --private-headers`): Qt 12.0, al
 | P3 | Sonda z serwerem MariaDB w CI | Punkt 4 |
 | P4 | `workflow_dispatch` z notaryzacją, test na maku | Punkt 5 |
 | P5 | Wydanie 1.7.3 | Tag, kontrola opublikowanych plików (punkt 1 i 5) |
+
+## Stan 08.12.2026 20:1x (punkt wznowienia)
+
+- Gałąź `fix/macos-14` (7 commitów nad `origin/dev`, wersja 1.7.3 w `version.txt`), nic nie scalone, brak tagu i wydania.
+- Przebieg 48132474023 (`87a8978`): Debian, Windows, macOS Intel zielone (Intel z notaryzacją); ARM padł na sondzie: `Access denied for user 'inw'@'localhost'` (anonimowe konto z `mariadb-install-db`) — środowisko testowe, nie produkt. Poprawka `9ba7ca7`, przebieg 48138327584.
+- Paczka Intel z 48132474023 sprawdzona na maku (macOS 27, kopia z flagą kwarantanny): DMG i aplikacja `accepted`, `Notarized Developer ID`, Team ID zgodny; bramka: 26 plików Mach-O, `minos` ≤ 14.0, zależności tylko z paczki i systemu; 0 importów słabych w programie, wtyczce, `libmariadb`, `libssl`, `libcrypto` (kontrola pozytywna: QtCore ma 5); `libmariadb` 3.4.11 bez napisu weryfikacji TLS.
+- Do zrobienia: (1) sonda C z kopii paczki Intel do bazy produkcyjnej pod Rosettą, porównanie 1:1 z 1.7.2 (1.7.2: klient 3.4.10, bez TLS, 1871 eksponatów); (2) prawdziwa aplikacja pod Rosettą (OK w oknie konfiguracji przez API dostępności procesu, odczyt listy z drzewa dostępności); (3) po zielonym 48138327584: PR do `dev`, PR `dev` → `main`, tag `v1.7.3`, kontrola opublikowanych plików; (4) wpisanie wyniku w tę kartę.
