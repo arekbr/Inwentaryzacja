@@ -347,7 +347,9 @@ jobs:
             > "$RUNNER_TEMP/mariadbd.log" 2>&1 &
           for _ in $(seq 60); do nc -z 127.0.0.1 3306 && break; sleep 1; done
           nc -z 127.0.0.1 3306 || { cat "$RUNNER_TEMP/mariadbd.log"; echo '❌ MariaDB nie słucha na 3306 po 60 s'; exit 1; }
-          "$MARIADB_BIN/mariadb" --no-defaults --socket="$SOCK" --user="$USER" -e "CREATE DATABASE inw_test; CREATE USER 'inw'@'%' IDENTIFIED VIA mysql_native_password USING PASSWORD('$PASS'); GRANT ALL ON inw_test.* TO 'inw'@'%'; SELECT VERSION();"
+          # Konto także @'localhost': serwer widzi 127.0.0.1 jako localhost, a anonimowe ''@'localhost'
+          # z mariadb-install-db wygrywa z 'inw'@'%' (pomiar CI: Access denied for user 'inw'@'localhost').
+          "$MARIADB_BIN/mariadb" --no-defaults --socket="$SOCK" --user="$USER" -e "CREATE DATABASE inw_test; CREATE USER 'inw'@'%' IDENTIFIED VIA mysql_native_password USING PASSWORD('$PASS'); CREATE USER 'inw'@'localhost' IDENTIFIED VIA mysql_native_password USING PASSWORD('$PASS'); GRANT ALL ON inw_test.* TO 'inw'@'%'; GRANT ALL ON inw_test.* TO 'inw'@'localhost'; SELECT VERSION();"
 
       # Wynik z linii PASS i z linii połączenia, nie z samego kodu wyjścia. otool pokazuje, że plugin
       # bierze libmariadb z katalogu zależności, a nie z brew (serwer testowy przyniósł własną).
