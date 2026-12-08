@@ -194,10 +194,12 @@ jobs:
           $missing = @(Get-MissingImports $probe)
           if ($missing.Count -gt 0) { throw "Brak bibliotek w paczce: $($missing -join ', ')" }
           Write-Host 'Importy Inwentaryzacja.exe i qsqlmysql.dll: komplet'
-          $noZlib = Join-Path $env:RUNNER_TEMP 'sonda-bez-z'
-          Copy-Item $probe $noZlib -Recurse
-          Remove-Item (Join-Path $noZlib 'z.dll')
-          if (@(Get-MissingImports $noZlib).Count -eq 0) { throw 'Kontrola importów ślepa: brak z.dll niewykryty' }
+          # Kontrola negatywna na bibliotece, którą program zawsze importuje z paczki. Do 1.7.2 była nią
+          # z.dll; od zlib 1.4 w vcpkg (12.2026) z.dll w paczce nie ma, a kontrola importów przechodzi.
+          $noImport = Join-Path $env:RUNNER_TEMP 'sonda-bez-qt6core'
+          Copy-Item $probe $noImport -Recurse
+          Remove-Item (Join-Path $noImport 'Qt6Core.dll')
+          if (@(Get-MissingImports $noImport).Count -eq 0) { throw 'Kontrola importów ślepa: brak Qt6Core.dll niewykryty' }
           function Invoke-Sonda([string]$dir, [string]$name) {
             $out = Join-Path $env:RUNNER_TEMP "$name.txt"
             $proc = Start-Process (Join-Path $dir 'InwentaryzacjaTests.exe') -ArgumentList 'sqlDriver_mysqlPluginLoads', '-o', "$out,txt" -WorkingDirectory $dir -Wait -PassThru -NoNewWindow
@@ -230,6 +232,10 @@ jobs:
   macos-intel:
     name: macOS Intel Installer
     runs-on: macos-15-intel
+    # Najstarszy wspierany macOS: CMake, clang i skrypty ci/ biorą go z tej zmiennej, a pakowanie
+    # odrzuca składnik z wyższym minos (ci/package-macos.sh).
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
 
     steps:
       - name: Checkout
@@ -292,6 +298,8 @@ jobs:
   macos-arm:
     name: macOS ARM Installer
     runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
 
     steps:
       - name: Checkout
@@ -320,9 +328,44 @@ jobs:
           cmake -S . -B build-macos-arm -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_PATH"
           cmake --build build-macos-arm -j 4
 
+      # Serwer tej samej linii co produkcja (MariaDB 11.8, konta mysql_native_password): sonda łączy się
+      # przez libmariadb i OpenSSL zbudowane w tym przebiegu. Tylko ARM — Homebrew nie ma już butelek
+      # dla macOS Intel; tam sonda sprawdza samo ładowanie pluginu.
+      - name: Start MariaDB 11.8 test server
+        shell: bash
+        run: |
+          brew install mariadb@11.8
+          MARIADB_BIN="$(brew --prefix mariadb@11.8)/bin"
+          DATA="$RUNNER_TEMP/mariadb-data"
+          SOCK="$RUNNER_TEMP/mariadb.sock"
+          # Hasło losowane w każdym przebiegu (literały w repo zgłaszał GitGuardian), maskowane w logu.
+          PASS="$(openssl rand -hex 16)"
+          echo "::add-mask::$PASS"
+          echo "INW_MYSQL_PASSWORD=$PASS" >> "$GITHUB_ENV"
+          "$MARIADB_BIN/mariadb-install-db" --no-defaults --user="$USER" --basedir="$(brew --prefix mariadb@11.8)" --datadir="$DATA" >/dev/null
+          nohup "$MARIADB_BIN/mariadbd" --no-defaults --datadir="$DATA" --socket="$SOCK" --port=3306 --bind-address=127.0.0.1 \
+            > "$RUNNER_TEMP/mariadbd.log" 2>&1 &
+          for _ in $(seq 60); do nc -z 127.0.0.1 3306 && break; sleep 1; done
+          nc -z 127.0.0.1 3306 || { cat "$RUNNER_TEMP/mariadbd.log"; echo '❌ MariaDB nie słucha na 3306 po 60 s'; exit 1; }
+          # Konto także @'localhost': serwer widzi 127.0.0.1 jako localhost, a anonimowe ''@'localhost'
+          # z mariadb-install-db wygrywa z 'inw'@'%' (pomiar CI: Access denied for user 'inw'@'localhost').
+          "$MARIADB_BIN/mariadb" --no-defaults --socket="$SOCK" --user="$USER" -e "CREATE DATABASE inw_test; CREATE USER 'inw'@'%' IDENTIFIED VIA mysql_native_password USING PASSWORD('$PASS'); CREATE USER 'inw'@'localhost' IDENTIFIED VIA mysql_native_password USING PASSWORD('$PASS'); GRANT ALL ON inw_test.* TO 'inw'@'%'; GRANT ALL ON inw_test.* TO 'inw'@'localhost'; SELECT VERSION();"
+
+      # Wynik z linii PASS i z linii połączenia, nie z samego kodu wyjścia. otool pokazuje, że plugin
+      # bierze libmariadb z katalogu zależności, a nie z brew (serwer testowy przyniósł własną).
       - name: Check QMYSQL plugin in Qt install
         shell: bash
-        run: INW_WYMAGAJ_QMYSQL=1 QT_QPA_PLATFORM=offscreen ./build-macos-arm/InwentaryzacjaTests sqlDriver_mysqlPluginLoads
+        env:
+          INW_WYMAGAJ_QMYSQL: '1'
+          INW_MYSQL_HOST: '127.0.0.1'
+          INW_MYSQL_USER: 'inw'
+          INW_MYSQL_DATABASE: 'inw_test'
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          otool -L "$(qmake -query QT_INSTALL_PLUGINS)/sqldrivers/libqsqlmysql.dylib"
+          ./build-macos-arm/InwentaryzacjaTests sqlDriver_mysqlPluginLoads 2>&1 | tee "$RUNNER_TEMP/sonda.txt"
+          grep -q 'PASS   : RepositoryTests::sqlDriver_mysqlPluginLoads()' "$RUNNER_TEMP/sonda.txt"
+          grep -q 'Połączono z serwerem' "$RUNNER_TEMP/sonda.txt"
 
       # Stała tożsamość podpisu (sekrety repo) — wymaganie podpisu oparte na certyfikacie (pytanie Pęku kluczy po aktualizacji zostaje, ci/import-macos-codesign.sh).
       - name: Import code signing identity
