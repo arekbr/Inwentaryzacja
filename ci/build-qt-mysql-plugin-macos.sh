@@ -76,7 +76,7 @@ fetch_verified "https://archive.mariadb.org/connector-c-$MARIADB_CC_VERSION/mari
     "$DEPS_SRC/mariadb-cc.tar.gz" "$MARIADB_CC_SHA256"
 mkdir -p "$DEPS_SRC/mariadb-cc"
 tar -xzf "$DEPS_SRC/mariadb-cc.tar.gz" -C "$DEPS_SRC/mariadb-cc" --strip-components=1
-echo "▶ MariaDB Connector/C $MARIADB_CC_VERSION…"
+echo "▶ MariaDB Connector/C ${MARIADB_CC_VERSION}…"  # klamry: bash 3.2 wlicza bajty „…” do nazwy zmiennej
 # Nazwa instalacyjna = pełna ścieżka (jak w brew), żeby macdeployqt znalazł i przepiął bibliotekę.
 # OpenSSL wskazany wprost — brew na runnerze ma własny openssl@3.
 cmake -S "$DEPS_SRC/mariadb-cc" -B "$DEPS_SRC/mariadb-cc-build" -G Ninja \
