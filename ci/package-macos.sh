@@ -98,6 +98,7 @@ version_gt() {
 }
 MACHO_COUNT=0
 MINOS_PROBLEMS=()
+PATH_PROBLEMS=()
 while IFS= read -r -d '' file; do
     grep -q 'Mach-O' <<< "$(file -b "$file")" || continue
     MACHO_COUNT=$((MACHO_COUNT + 1))
@@ -113,6 +114,18 @@ while IFS= read -r -d '' file; do
             MINOS_PROBLEMS+=("minos $v: ${file#"$APP_BUNDLE"/}")
         fi
     done
+    # Zależność spoza paczki i systemu (np. katalog runnera) działa w CI, a u użytkownika nie istnieje.
+    # Własna nazwa instalacyjna biblioteki (-D) niczego nie ładuje, więc jest pomijana. Pomijane są też
+    # nieużywane sterowniki Qt SQL z aqt (ODBC, PostgreSQL, Mimer) — od zawsze wskazują biblioteki
+    # z maszyny budującej Qt, a aplikacja ich nie ładuje (tylko QSQLITE i QMYSQL).
+    case "${file##*/}" in libqsqlodbc.dylib|libqsqlpsql.dylib|libqsqlmimer.dylib) continue ;; esac
+    while IFS= read -r dep; do
+        case "$dep" in
+            ''|@executable_path/*|@loader_path/*|@rpath/*|/usr/lib/*|/System/Library/*) ;;
+            *) PATH_PROBLEMS+=("$dep ← ${file#"$APP_BUNDLE"/}") ;;
+        esac
+    done < <(comm -23 <(otool -arch all -L "$file" | awk '/^[[:space:]]/ {print $1}' | sort -u) \
+                      <(otool -arch all -D "$file" | grep -v ':$' | sort -u))
 done < <(find "$APP_BUNDLE" -type f -print0)
 if (( MACHO_COUNT == 0 )); then
     echo "❌ Bramka minos nie znalazła w paczce żadnego pliku Mach-O."
@@ -123,7 +136,12 @@ if (( ${#MINOS_PROBLEMS[@]} > 0 )); then
     printf '   %s\n' "${MINOS_PROBLEMS[@]}"
     exit 1
 fi
-echo "▶ minos: $MACHO_COUNT plików Mach-O, wszystkie ≤ $DEPLOY_TARGET"
+if (( ${#PATH_PROBLEMS[@]} > 0 )); then
+    echo "❌ Składniki ładują biblioteki spoza paczki i systemu:"
+    printf '   %s\n' "${PATH_PROBLEMS[@]}"
+    exit 1
+fi
+echo "▶ minos: $MACHO_COUNT plików Mach-O, wszystkie ≤ $DEPLOY_TARGET, zależności tylko z paczki i systemu"
 # <<< bramka-minos
 
 # Tożsamość Developer ID z CI (ci/import-macos-codesign.sh). Bez niej podpis ad hoc (budowa lokalna,

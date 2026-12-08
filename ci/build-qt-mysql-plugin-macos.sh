@@ -79,6 +79,9 @@ tar -xzf "$DEPS_SRC/mariadb-cc.tar.gz" -C "$DEPS_SRC/mariadb-cc" --strip-compone
 echo "▶ MariaDB Connector/C ${MARIADB_CC_VERSION}…"  # klamry: bash 3.2 wlicza bajty „…” do nazwy zmiennej
 # Nazwa instalacyjna = pełna ścieżka (jak w brew), żeby macdeployqt znalazł i przepiął bibliotekę.
 # OpenSSL wskazany wprost — brew na runnerze ma własny openssl@3.
+# DEFAULT_SSL_VERIFY_SERVER_CERT=OFF jak w libmariadb z brew do 1.7.2 (w binarce brak napisu
+# MARIADB_TLS_DISABLE_PEER_VERIFICATION): przy ON klient sam wymusza TLS z weryfikacją certyfikatu
+# (plugins/auth/my_auth.c), czyli zmienia zachowanie połączeń z istniejącymi serwerami.
 cmake -S "$DEPS_SRC/mariadb-cc" -B "$DEPS_SRC/mariadb-cc-build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_OSX_ARCHITECTURES="$TARGET_ARCH" \
@@ -90,6 +93,7 @@ cmake -S "$DEPS_SRC/mariadb-cc" -B "$DEPS_SRC/mariadb-cc-build" -G Ninja \
     -DOPENSSL_INCLUDE_DIR="$DEPS_PREFIX/include" \
     -DOPENSSL_SSL_LIBRARY="$DEPS_PREFIX/lib/libssl.dylib" \
     -DOPENSSL_CRYPTO_LIBRARY="$DEPS_PREFIX/lib/libcrypto.dylib" \
+    -DDEFAULT_SSL_VERIFY_SERVER_CERT=OFF \
     -DWITH_UNIT_TESTS=OFF \
     -DWITH_CURL=OFF >/dev/null
 cmake --build "$DEPS_SRC/mariadb-cc-build" -j "$JOBS" >/dev/null
@@ -117,6 +121,10 @@ for lib in "$MARIADB_LIB/libmariadb.dylib" "$DEPS_PREFIX/lib/libssl.dylib" "$DEP
 done
 if ! grep -qF "$DEPS_PREFIX/lib/libssl" <<< "$(otool -L "$MARIADB_LIB/libmariadb.dylib")"; then
     echo "❌ libmariadb nie jest połączona z OpenSSL z $DEPS_PREFIX"
+    exit 1
+fi
+if grep -qF MARIADB_TLS_DISABLE_PEER_VERIFICATION <<< "$(strings -a "$MARIADB_LIB/libmariadb.dylib")"; then
+    echo "❌ libmariadb zbudowana z DEFAULT_SSL_VERIFY_SERVER_CERT=ON — wymusi TLS z weryfikacją"
     exit 1
 fi
 
