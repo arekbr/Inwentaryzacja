@@ -80,3 +80,21 @@ Pomiar 1.7.2 (opublikowane ZIP-y, `llvm-objdump --private-headers`): Qt 12.0, al
 - (1) zrobione, punkt 5 dla Intela: ten sam program sondy (x86_64, pod Rosettą), te same zapytania, konto tylko do odczytu. Biblioteki 1.7.2: klient 3.4.10, serwer 11.8.9, bez TLS, 1871. Biblioteki 1.7.3 Intel z 48132474023: klient 3.4.11, serwer 11.8.9, bez TLS, 1871. Różni się tylko wersja klienta.
 - (2) zrobione, z zastrzeżeniem metody: aplikacja 1.7.3 Intel (kopia z 48132474023, bez kwarantanny, podpis `codesign --verify --deep --strict` OK) pod Rosettą, ustawienia z kopii (`CFFIXED_USER_HOME`). Drzewo dostępności Qt nie pokazuje okien (aplikacja jest własnym dzieckiem, `AXFocusedWindow` = aplikacja), więc przycisku OK nie dało się znaleźć ani odczytać listy. Zamiast tego Return wysłany do procesu (`CGEventPostToPid`). Dowód: przed Return 0 połączeń z bazą, po Return połączenie TCP z serwerem bazy `ESTABLISHED`; proces ma załadowane z paczki `libqsqlmysql`, `libmariadb`, `libssl`, `libcrypto`; główny wątek przeszedł z `QDialog::exec` do `QCoreApplication::exec` (brak okna błędu); po zamknięciu w kopii ustawień zapisał się stan okna listy (`splitter`). Liczby eksponatów w oknie nie odczytano (brak drzewa dostępności i zgody na nagrywanie ekranu); 1871 z tymi bibliotekami daje sonda z (1).
 - 48138327584: Debian i Windows zielone, ARM anulowany przez GitHub („not acquired by Runner … capacity constraints” dla macOS arm64), czyli bez wyniku sondy ARM. Sondę ARM sprawdza CI pull requestu do `dev`.
+
+## Wynik — wydanie 1.7.3 (09.12.2026)
+
+- PR #51 → `dev` (`1762cf3`), PR #52 `dev` → `main` (`331f8c1`), tag `v1.7.3`, wydanie opublikowane 09.12 07:54 UTC, 7 plików. Zadania macOS ARM pięć razy nie dostały maszyny od GitHuba („not acquired by Runner … capacity constraints”) i raz `hdiutil verify` dało „Resource temporarily unavailable”; każde przeszło po ponowieniu, bez zmian w kodzie.
+- Punkt 1: opublikowane ZIP-y Intel i ARM, `llvm-objdump --macho --private-headers`: po 26 plików Mach-O, najwyższy `minos` 14.0 (21 × 12.0, 5 × 14.0). Ta sama metoda na ZIP-ach 1.7.2: Intel 4 pliki, ARM 5 plików z `minos 15.0`.
+- Punkt 2: bramka na aplikacji z opublikowanych DMG Intel i ARM: 26 plików, wszystkie ≤ 14.0, zależności tylko z paczki i systemu.
+- Punkt 2a i 5: biblioteki z opublikowanych DMG (Intel pod Rosettą, ARM natywnie), ten sam program sondy, konto tylko do odczytu: klient 3.4.11, bez TLS, 1871 eksponatów, jak 1.7.2.
+- Punkt 4: sonda ARM w CI: `PASS`, „Połączono z serwerem 11.8.10-MariaDB — TLS: brak”.
+- Punkt 5: oba DMG pobrane z flagą kwarantanny: `spctl` `accepted`, `Notarized Developer ID`, `stapler validate` OK, aplikacja w DMG `accepted`, Team ID zgodny.
+- Na żywym macOS 14 nieuruchomione (brak maszyny i runnerów). Pierwsze uruchomienie na 14.8 robi odbiorca.
+
+| # | Stan |
+|---|---|
+| P1 | zrobione |
+| P2 | zrobione |
+| P3 | zrobione |
+| P4 | zrobione (Intel z notaryzacją, `workflow_dispatch` 48132474023; ARM z notaryzacją w wydaniu) |
+| P5 | zrobione |
