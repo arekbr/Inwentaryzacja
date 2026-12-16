@@ -2,8 +2,17 @@ version: 2
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
+    # Gałąź dev, nie main: main ma ochronę „strict”, więc PR-y Dependabota stały
+    # w stanie BEHIND po każdym wydaniu (#33, #34 — czerwiec–grudzień 2026).
+    # Na main podbicia trafiają z wydaniem dev → main.
+    target-branch: "dev"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    # Wszystkie akcje w jednym PR tygodniowo zamiast osobnego PR na każdą.
+    groups:
+      github-actions:
+        patterns:
+          - "*"
     commit-message:
       prefix: "chore"
